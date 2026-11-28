@@ -1,14 +1,33 @@
 import React, { useState, useRef } from "react";
 import { useSelector, useDispatch } from "react-redux";
-import { profileUpdateAPI, uploadPhotoAPI } from "../api/api";
-import { useMutation } from "@tanstack/react-query";
+import {
+  profileUpdateAPI,
+  uploadPhotoAPI,
+  requestResumeUploadUrlAPI,
+  confirmResumeUploadAPI,
+  getLatestResumeAPI,
+} from "../api/api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { addUser } from "../redux/userSlice";
 import InputField from "../components/InputField";
+
+const MAX_RESUME_BYTES = 5 * 1024 * 1024;
+
+async function computeFileSha256(file) {
+  if (!window.crypto?.subtle) return undefined;
+  const buffer = await file.arrayBuffer();
+  const hashBuffer = await window.crypto.subtle.digest("SHA-256", buffer);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
 
 const Profile = () => {
   const user = useSelector((state) => state.auth.user);
   const dispatch = useDispatch();
+  const queryClient = useQueryClient();
   const fileInputRef = useRef(null);
+  const resumeInputRef = useRef(null);
 
   const initialData = {
     firstName: user?.firstName ?? "",
@@ -23,6 +42,9 @@ const Profile = () => {
   const [formData, setFormData] = useState(initialData);
   const [selectedFile, setSelectedFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
+  const [selectedResume, setSelectedResume] = useState(null);
+  const [resumeStep, setResumeStep] = useState("");
+  const [resumeError, setResumeError] = useState("");
 
   // --- Handlers for Text Inputs ---
   const handleChange = (e) => {
@@ -72,6 +94,76 @@ const Profile = () => {
     const data = new FormData();
     data.append("photo", selectedFile);
     photoMutation.mutate(data);
+  };
+
+  // --- Resume PDF (S3 Pre-signed URL Flow) ---
+  const { data: latestResumeData, isLoading: isResumeLoading } = useQuery({
+    queryKey: ["latestResume"],
+    queryFn: getLatestResumeAPI,
+    retry: false,
+  });
+
+  const resumeMutation = useMutation({
+    mutationFn: async (file) => {
+      setResumeError("");
+      setResumeStep("Generating S3 upload URL...");
+      const sha256 = await computeFileSha256(file);
+
+      const { data: initData } = await requestResumeUploadUrlAPI({
+        fileName: file.name,
+        contentType: file.type || "application/pdf",
+        ...(sha256 ? { sha256 } : {}),
+      });
+
+      if (initData.duplicate) {
+        return { duplicate: true, resume: initData.resume };
+      }
+
+      setResumeStep("Uploading PDF directly to S3...");
+      const s3Res = await fetch(initData.uploadUrl, {
+        method: "PUT",
+        headers: { "Content-Type": "application/pdf" },
+        body: file,
+      });
+
+      if (!s3Res.ok) {
+        throw new Error(`S3 upload failed (${s3Res.status})`);
+      }
+
+      setResumeStep("Confirming upload...");
+      const { data: confirmData } = await confirmResumeUploadAPI(initData.resumeId);
+      return { duplicate: false, resume: confirmData.resume };
+    },
+    onSuccess: () => {
+      setSelectedResume(null);
+      setResumeStep("");
+      if (resumeInputRef.current) resumeInputRef.current.value = "";
+      queryClient.invalidateQueries({ queryKey: ["latestResume"] });
+    },
+    onError: (err) => {
+      setResumeStep("");
+      setResumeError(err?.response?.data?.message || err?.message || "Resume upload failed.");
+    },
+  });
+
+  const handleResumeChange = (e) => {
+    const file = e.target.files?.[0];
+    setResumeError("");
+    if (!file) return;
+    if (file.type !== "application/pdf") {
+      setResumeError("Only PDF files are allowed.");
+      return;
+    }
+    if (file.size > MAX_RESUME_BYTES) {
+      setResumeError("PDF must be 5MB or smaller.");
+      return;
+    }
+    setSelectedResume(file);
+  };
+
+  const uploadResume = () => {
+    if (!selectedResume || resumeMutation.isPending) return;
+    resumeMutation.mutate(selectedResume);
   };
 
   return (
@@ -217,6 +309,98 @@ const Profile = () => {
 
             <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-5 transition-colors">
               JPG, PNG, WEBP. Max size: 5MB.
+            </p>
+          </div>
+
+          {/* Resume PDF Upload Card (S3 Pre-signed Flow) */}
+          <div className="bg-white dark:bg-slate-900 shadow-sm rounded-xl p-5 border border-slate-200 dark:border-slate-800 mt-6 transition-colors duration-200">
+            <h3 className="text-lg font-semibold text-slate-700 dark:text-slate-200 mb-3 pb-2 border-b border-slate-100 dark:border-slate-800 transition-colors">
+              Resume (PDF)
+            </h3>
+
+            <input
+              type="file"
+              accept="application/pdf,.pdf"
+              ref={resumeInputRef}
+              onChange={handleResumeChange}
+              className="hidden"
+            />
+
+            {!selectedResume ? (
+              <button
+                type="button"
+                onClick={() => resumeInputRef.current?.click()}
+                className="w-full py-2 border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 text-sm font-medium rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+              >
+                Select Resume PDF
+              </button>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                  {selectedResume.name} ({(selectedResume.size / 1024).toFixed(1)} KB)
+                </p>
+                <button
+                  type="button"
+                  onClick={uploadResume}
+                  disabled={resumeMutation.isPending}
+                  className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-70"
+                >
+                  {resumeMutation.isPending ? resumeStep || "Uploading..." : "Upload Resume to S3"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedResume(null);
+                    setResumeError("");
+                    if (resumeInputRef.current) resumeInputRef.current.value = "";
+                  }}
+                  disabled={resumeMutation.isPending}
+                  className="w-full py-1.5 text-slate-500 dark:text-slate-400 text-xs font-medium hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+
+            {resumeMutation.isSuccess && (
+              <p className="mt-3 text-xs text-green-600 dark:text-green-400 font-medium">
+                {resumeMutation.data?.duplicate
+                  ? "Identical resume already uploaded!"
+                  : "Resume uploaded to S3!"}
+              </p>
+            )}
+            {resumeError && (
+              <p className="mt-3 text-xs text-red-500 dark:text-red-400 font-medium">
+                {resumeError}
+              </p>
+            )}
+
+            {/* Latest Resume Status & Download */}
+            {!isResumeLoading && latestResumeData?.resume && (
+              <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 text-left space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
+                    {latestResumeData.resume.fileName}
+                  </span>
+                  <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold">
+                    {latestResumeData.resume.status}
+                  </span>
+                </div>
+                {latestResumeData.downloadUrl && (
+                  <a
+                    href={latestResumeData.downloadUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-block w-full text-center py-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors"
+                  >
+                    View / Download PDF
+                  </a>
+                )}
+              </div>
+            )}
+
+            <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-4 transition-colors">
+              PDF only. Direct S3 upload. Max size: 5MB.
             </p>
           </div>
         </div>

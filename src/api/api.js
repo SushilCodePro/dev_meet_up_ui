@@ -29,3 +29,15 @@ export const gotRequestAPI =()=>apiClient.get('/user/request/recieved/',{withCre
 export const myConnectionAPI =()=>apiClient.get('/user/request/connection/',{withCredentials:true});
 export const getConnectionStatsAPI = () => apiClient.get('/user/request/stats', { withCredentials: true });
 
+// Resume PDF (Direct S3 Pre-signed URL flow)
+export const requestResumeUploadUrlAPI = (data) =>
+  apiClient.post('/user/resume/upload-url', data, { withCredentials: true });
+
+export const confirmResumeUploadAPI = (resumeId) =>
+  apiClient.post(`/user/resume/${resumeId}/confirm`, {}, { withCredentials: true });
+
+export const getLatestResumeAPI = async () => {
+  const res = await apiClient.get('/user/resume/latest', { withCredentials: true });
+  return res.data;
+};
+
