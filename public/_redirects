@@ -1,1 +1,3 @@
-/* /index.html 200
+/user/*  http://devmeetup-alb-664204147.ap-southeast-2.elb.amazonaws.com/user/:splat  200
+/health  http://devmeetup-alb-664204147.ap-southeast-2.elb.amazonaws.com/health  200
+/*       /index.html  200
