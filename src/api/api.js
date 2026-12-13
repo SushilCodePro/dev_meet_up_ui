@@ -33,8 +33,8 @@ export const getConnectionStatsAPI = () => apiClient.get('/user/request/stats', 
 export const requestResumeUploadUrlAPI = (data) =>
   apiClient.post('/user/resume/upload-url', data, { withCredentials: true });
 
-export const confirmResumeUploadAPI = (resumeId) =>
-  apiClient.post(`/user/resume/${resumeId}/confirm`, {}, { withCredentials: true });
+export const confirmResumeUploadAPI = (resumeId, payload = {}) =>
+  apiClient.post(`/user/resume/${resumeId}/confirm`, payload, { withCredentials: true });
 
 export const getLatestResumeAPI = async () => {
   const res = await apiClient.get('/user/resume/latest', { withCredentials: true });

@@ -101,6 +101,10 @@ const Profile = () => {
     queryKey: ["latestResume"],
     queryFn: getLatestResumeAPI,
     retry: false,
+    refetchInterval: (query) => {
+      const status = query.state.data?.resume?.status;
+      return status === "QUEUED" || status === "PROCESSING" ? 3000 : false;
+    },
   });
 
   const resumeMutation = useMutation({
@@ -119,19 +123,42 @@ const Profile = () => {
         return { duplicate: true, resume: initData.resume };
       }
 
-      setResumeStep("Uploading PDF directly to S3...");
-      const s3Res = await fetch(initData.uploadUrl, {
-        method: "PUT",
-        headers: { "Content-Type": "application/pdf" },
-        body: file,
-      });
+      let confirmPayload = {};
 
-      if (!s3Res.ok) {
-        throw new Error(`S3 upload failed (${s3Res.status})`);
+      if (initData.provider === "cloudinary" && initData.cloudinaryUpload) {
+        setResumeStep("Uploading PDF directly to Cloudinary...");
+        const { uploadUrl, signature, timestamp, apiKey, publicId } = initData.cloudinaryUpload;
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("api_key", apiKey);
+        formData.append("timestamp", String(timestamp));
+        formData.append("signature", signature);
+        formData.append("public_id", publicId);
+
+        const cloudRes = await fetch(uploadUrl, {
+          method: "POST",
+          body: formData,
+        });
+        if (!cloudRes.ok) {
+          throw new Error(`Cloudinary upload failed (${cloudRes.status})`);
+        }
+        const cloudData = await cloudRes.json();
+        confirmPayload = { secureUrl: cloudData.secure_url, bytes: cloudData.bytes };
+      } else {
+        setResumeStep("Uploading PDF directly to S3...");
+        const s3Res = await fetch(initData.uploadUrl, {
+          method: "PUT",
+          headers: { "Content-Type": "application/pdf" },
+          body: file,
+        });
+
+        if (!s3Res.ok) {
+          throw new Error(`S3 upload failed (${s3Res.status})`);
+        }
       }
 
       setResumeStep("Confirming upload...");
-      const { data: confirmData } = await confirmResumeUploadAPI(initData.resumeId);
+      const { data: confirmData } = await confirmResumeUploadAPI(initData.resumeId, confirmPayload);
       return { duplicate: false, resume: confirmData.resume };
     },
     onSuccess: () => {
@@ -386,6 +413,24 @@ const Profile = () => {
                     {latestResumeData.resume.status}
                   </span>
                 </div>
+                {latestResumeData.resume.status === "READY" &&
+                  latestResumeData.resume.extractedSkills?.length > 0 && (
+                    <div className="pt-1">
+                      <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Extracted Skills:
+                      </p>
+                      <div className="flex flex-wrap gap-1">
+                        {latestResumeData.resume.extractedSkills.map((skill) => (
+                          <span
+                            key={skill}
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800"
+                          >
+                            {skill}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 {latestResumeData.downloadUrl && (
                   <a
                     href={latestResumeData.downloadUrl}
